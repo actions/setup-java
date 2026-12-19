@@ -536,6 +536,24 @@ describe('dependency cache', () => {
         expect(spyWarning).not.toHaveBeenCalled();
         expect(spyInfo).toHaveBeenCalledWith('sbt cache is not found');
       });
+      it('caches downloads under ~/.sbt but not the whole directory', async () => {
+        createFile(join(workspace, 'build.sbt'));
+
+        await restore('sbt', '');
+        const paths = spyCacheRestore.mock.calls[0][0] as string[];
+        const sbtHome = join(os.homedir(), '.sbt');
+        expect(paths).toEqual(
+          expect.arrayContaining([
+            join(os.homedir(), '.ivy2', 'cache'),
+            join(sbtHome, 'boot'),
+            join(sbtHome, 'launchers')
+          ])
+        );
+        expect(paths).not.toContain(sbtHome);
+        // @actions/cache archives a matched directory whole, so an exclusion
+        // below one of these paths would be silently ignored.
+        expect(paths.filter(path => path.startsWith('!'))).toEqual([]);
+      });
       it('detects scala and sbt changes under **/project/ folder', async () => {
         let callCount = 0;
         spyGlobHashFiles.mockImplementation(async () => {
