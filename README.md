@@ -308,13 +308,15 @@ steps:
   - run: mvn verify
 ```
 
-The primary dependency cache key is `setup-java-<runner-os>-<node-arch>-<package-manager>-<file-hash>`, where `<node-arch>` is the runner's Node.js process architecture. The primary cache stores dependency directories such as `~/.m2/repository`, `~/.gradle/caches`, or the sbt cache paths. Its file hash is based on these files by default:
+The primary dependency cache key is `setup-java-<runner-os>-<node-arch>-<package-manager>-<file-hash>`, where `<node-arch>` is the runner's Node.js process architecture. The primary cache stores dependency directories such as `~/.m2/repository`, `~/.gradle/caches`, or the sbt paths listed below. Its file hash is based on these files by default:
 
 | Package manager | Files used for the primary dependency-cache key |
 | --- | --- |
 | Gradle | `**/*.gradle*`, `**/gradle.properties`, `**/gradle-wrapper.properties`, `buildSrc/**/Versions.kt`, `buildSrc/**/Dependencies.kt`, `gradle/*.versions.toml`, `**/versions.properties` |
 | Maven | `**/pom.xml`, `**/.mvn/wrapper/maven-wrapper.properties`, `**/.mvn/extensions.xml` |
 | sbt | `**/*.sbt`, `**/project/build.properties`, `**/project/**.scala`, `**/project/**.sbt` |
+
+For sbt, the primary cache stores `~/.ivy2/cache`, the Coursier cache, and the `boot` and `launchers` directories under `~/.sbt`. Global plugins and settings are not cached.
 
 Use `cache-dependency-path` to override the files used for key hashing, especially in monorepos:
 
@@ -338,10 +340,12 @@ Use `cache-path` when the build tool stores dependencies outside the default loc
     java-version: '25'
     cache: maven
     cache-path: |
-      /custom/maven/repository
-      !/custom/maven/repository/**/*.lastUpdated
+      /custom/maven/repository/*
+      !/custom/maven/repository/archetype-catalog.xml
 - run: mvn -Dmaven.repo.local=/custom/maven/repository verify
 ```
+
+Exclusions work only on the paths that the other patterns match. A matched directory is cached whole, so an exclusion for something inside it has no effect. To leave an entry out, match the directory's entries, as above, rather than the directory.
 
 `cache-path` changes what is restored and saved, but not the cache key. Jobs that should share a cache key must use the same OS, architecture, package manager, dependency files, and cache paths.
 

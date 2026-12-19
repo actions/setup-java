@@ -105,12 +105,12 @@ const supportedPackageManager: PackageManager[] = [
     id: 'sbt',
     path: [
       join(os.homedir(), '.ivy2', 'cache'),
-      join(os.homedir(), '.sbt'),
-      getCoursierCachePath(),
-      // Some files should not be cached to avoid resolution problems.
-      // In particular the resolution of snapshots (ideological gap between maven/ivy).
-      '!' + join(os.homedir(), '.sbt', '*.lock'),
-      '!' + join(os.homedir(), '**', 'ivydata-*.properties')
+      // ~/.sbt also holds user configuration, so cache only its downloads. An
+      // exclusion can't do this: a matched directory is archived whole, whatever
+      // patterns exclude files inside it.
+      join(os.homedir(), '.sbt', 'boot'),
+      join(os.homedir(), '.sbt', 'launchers'),
+      getCoursierCachePath()
     ],
     pattern: [
       '**/*.sbt',
