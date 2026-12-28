@@ -1487,8 +1487,46 @@ describe('downloadAndVerify', () => {
     );
   });
 
-  it('removes the download after verification failure', async () => {
+  it('verifies a fresh download after removing an archive with a mismatched checksum', async () => {
     const distribution = new EmptyJavaBase(options);
+    const retryPath = path.join(temporaryDirectory, 'retry');
+    const retryContents = 'correct archive';
+    const download = jest.mocked(tc.downloadTool);
+    download
+      .mockResolvedValueOnce(archivePath)
+      .mockImplementationOnce(async () => {
+        expect(fs.existsSync(archivePath)).toBe(false);
+        await fs.promises.writeFile(retryPath, retryContents);
+        return retryPath;
+      });
+
+    await expect(
+      distribution.downloadRelease({
+        version: '21.0.8',
+        url: 'https://vendor.example/jdk.tar.gz?token=test-placeholder',
+        checksum: {
+          algorithm: 'sha256',
+          value: createHash('sha256').update(retryContents).digest('hex')
+        }
+      })
+    ).resolves.toBe(retryPath);
+
+    expect(download).toHaveBeenCalledTimes(2);
+    expect(core.info).toHaveBeenCalledWith(expect.stringContaining('18 bytes'));
+    expect(jest.mocked(core.info).mock.calls.flat().join(' ')).not.toContain(
+      'test-placeholder'
+    );
+    expect(fs.existsSync(retryPath)).toBe(true);
+  });
+
+  it('removes both downloads and fails if the retry still has a mismatched checksum', async () => {
+    const distribution = new EmptyJavaBase(options);
+    const retryPath = path.join(temporaryDirectory, 'retry');
+    await fs.promises.writeFile(retryPath, 'incorrect retry');
+    const download = jest.mocked(tc.downloadTool);
+    download
+      .mockResolvedValueOnce(archivePath)
+      .mockResolvedValueOnce(retryPath);
 
     await expect(
       distribution.downloadRelease({
@@ -1496,8 +1534,27 @@ describe('downloadAndVerify', () => {
         url: 'https://vendor.example/jdk.tar.gz?token=secret',
         checksum: {algorithm: 'sha256', value: 'a'.repeat(64)}
       })
-    ).rejects.toThrow('Checksum verification failed for Empty version 21.0.8');
+    ).rejects.toThrow(
+      /Checksum verification failed for Empty version 21\.0\.8.*15 bytes/
+    );
 
+    expect(download).toHaveBeenCalledTimes(2);
+    expect(fs.existsSync(archivePath)).toBe(false);
+    expect(fs.existsSync(retryPath)).toBe(false);
+  });
+
+  it('cleans up and does not retry malformed verification metadata', async () => {
+    const distribution = new EmptyJavaBase(options);
+
+    await expect(
+      distribution.downloadRelease({
+        version: '21.0.8',
+        url: 'https://vendor.example/jdk.tar.gz',
+        checksum: {algorithm: 'sha256', value: 'malformed'}
+      })
+    ).rejects.toThrow('Malformed sha256 checksum metadata');
+
+    expect(tc.downloadTool).toHaveBeenCalledTimes(1);
     expect(fs.existsSync(archivePath)).toBe(false);
   });
 
@@ -1522,6 +1579,7 @@ describe('downloadAndVerify', () => {
         )
       })
     });
+    expect(tc.downloadTool).toHaveBeenCalledTimes(1);
   });
 
   it('logs when authoritative checksum metadata is unavailable', async () => {

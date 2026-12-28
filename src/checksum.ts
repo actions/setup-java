@@ -9,6 +9,8 @@ export interface ChecksumVerificationContext {
   version: string;
 }
 
+export class ChecksumMismatchError extends Error {}
+
 function sanitizedSource(source: string | undefined): string {
   if (!source) {
     return '';
@@ -76,7 +78,7 @@ export async function verifyChecksum(
   );
 
   if (!matches) {
-    throw new Error(
+    throw new ChecksumMismatchError(
       `Checksum verification failed for ${context.distribution} version ${context.version}: ${checksum.algorithm} expected ${expected}, actual ${actual}.`
     );
   }
