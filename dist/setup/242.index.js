@@ -17,6 +17,8 @@ var tool_cache = __webpack_require__(9805);
 var core = __webpack_require__(3838);
 // EXTERNAL MODULE: external "fs"
 var external_fs_ = __webpack_require__(9896);
+// EXTERNAL MODULE: external "node:timers/promises"
+var promises_ = __webpack_require__(8500);
 // EXTERNAL MODULE: ./node_modules/semver/index.js
 var semver = __webpack_require__(2088);
 var semver_default = /*#__PURE__*/__webpack_require__.n(semver);
@@ -141,11 +143,13 @@ var external_os_default = /*#__PURE__*/__webpack_require__.n(external_os_);
 // EXTERNAL MODULE: external "crypto"
 var external_crypto_ = __webpack_require__(6982);
 // EXTERNAL MODULE: external "stream/promises"
-var promises_ = __webpack_require__(9786);
+var external_stream_promises_ = __webpack_require__(9786);
 ;// CONCATENATED MODULE: ./src/checksum.ts
 
 
 
+class ChecksumMismatchError extends Error {
+}
 function sanitizedSource(source) {
     if (!source) {
         return '';
@@ -180,7 +184,7 @@ function normalizeExpectedDigest(checksum) {
 }
 async function calculateChecksum(filePath, algorithm) {
     const hash = (0,external_crypto_.createHash)(algorithm);
-    await (0,promises_.pipeline)((0,external_fs_.createReadStream)(filePath), hash);
+    await (0,external_stream_promises_.pipeline)((0,external_fs_.createReadStream)(filePath), hash);
     return hash.digest('hex');
 }
 async function verifyChecksum(filePath, checksum, context) {
@@ -188,13 +192,14 @@ async function verifyChecksum(filePath, checksum, context) {
     const actual = await calculateChecksum(filePath, checksum.algorithm);
     const matches = (0,external_crypto_.timingSafeEqual)(Buffer.from(expected, 'hex'), Buffer.from(actual, 'hex'));
     if (!matches) {
-        throw new Error(`Checksum verification failed for ${context.distribution} version ${context.version}: ${checksum.algorithm} expected ${expected}, actual ${actual}.`);
+        throw new ChecksumMismatchError(`Checksum verification failed for ${context.distribution} version ${context.version}: ${checksum.algorithm} expected ${expected}, actual ${actual}.`);
     }
 }
 
 // EXTERNAL MODULE: ./src/distributions/platform-types.ts
 var platform_types = __webpack_require__(7444);
 ;// CONCATENATED MODULE: ./src/distributions/base-installer.ts
+
 
 
 
@@ -252,34 +257,49 @@ class JavaBase {
         this.verifySignaturePublicKey = installerOptions.verifySignaturePublicKey;
     }
     async downloadAndVerify(javaRelease) {
-        const archivePath = await tool_cache/* downloadTool */.bq(javaRelease.url);
         const checksum = javaRelease.checksum;
-        if (!checksum || !checksum.value?.trim()) {
-            core/* debug */.Yz(`No authoritative checksum is available for ${this.distribution} version ${javaRelease.version}; skipping checksum verification.`);
-            return archivePath;
-        }
-        try {
-            await verifyChecksum(archivePath, checksum, {
-                distribution: this.distribution,
-                version: javaRelease.version
-            });
-            core/* debug */.Yz(`Verified ${checksum.algorithm} checksum for ${this.distribution} version ${javaRelease.version}.`);
-            return archivePath;
-        }
-        catch (error) {
-            let cleanupError;
-            let cleanupFailed = false;
+        let retryAvailable = true;
+        while (true) {
+            const archivePath = await tool_cache/* downloadTool */.bq(javaRelease.url);
+            if (!checksum || !checksum.value?.trim()) {
+                core/* debug */.Yz(`No authoritative checksum is available for ${this.distribution} version ${javaRelease.version}; skipping checksum verification.`);
+                return archivePath;
+            }
             try {
-                await external_fs_.promises.rm(archivePath, { force: true });
+                await verifyChecksum(archivePath, checksum, {
+                    distribution: this.distribution,
+                    version: javaRelease.version
+                });
+                core/* debug */.Yz(`Verified ${checksum.algorithm} checksum for ${this.distribution} version ${javaRelease.version}.`);
+                return archivePath;
             }
-            catch (caughtCleanupError) {
-                cleanupError = caughtCleanupError;
-                cleanupFailed = true;
+            catch (error) {
+                const archiveStats = error instanceof ChecksumMismatchError
+                    ? await external_fs_.promises.stat(archivePath).catch(() => undefined)
+                    : undefined;
+                let cleanupFailure;
+                try {
+                    await external_fs_.promises.rm(archivePath, { force: true });
+                }
+                catch (cleanupError) {
+                    cleanupFailure = { error: cleanupError };
+                }
+                if (cleanupFailure) {
+                    throw new Error(`${error.message} Failed to remove the downloaded archive after verification failure: ${cleanupFailure.error.message}`, { cause: error });
+                }
+                if (!(error instanceof ChecksumMismatchError)) {
+                    throw error;
+                }
+                const sizeDetail = archiveStats
+                    ? ` Downloaded ${archiveStats.size} bytes.`
+                    : '';
+                if (!retryAvailable) {
+                    throw new Error(`${error.message}${sizeDetail}`, { cause: error });
+                }
+                core/* info */.pq(`${error.message}${sizeDetail} Retrying the download once.`);
+                retryAvailable = false;
+                await (0,promises_.setTimeout)(500);
             }
-            if (cleanupFailed) {
-                throw new Error(`${error.message} Failed to remove the downloaded archive after verification failure: ${cleanupError.message}`, { cause: error });
-            }
-            throw error;
         }
     }
     async fetchChecksum(checksumUrl, algorithm) {

@@ -1,6 +1,7 @@
 import * as tc from '@actions/tool-cache';
 import * as core from '@actions/core';
 import * as fs from 'fs';
+import {setTimeout as delay} from 'node:timers/promises';
 import semver from 'semver';
 import path from 'path';
 import * as httpm from '@actions/http-client';
@@ -20,7 +21,11 @@ import type {
 import {MACOS_JAVA_CONTENT_POSTFIX} from '../constants.js';
 import {RetryingHttpClient} from '../retrying-http-client.js';
 import os from 'os';
-import {expectedDigestLength, verifyChecksum} from '../checksum.js';
+import {
+  ChecksumMismatchError,
+  expectedDigestLength,
+  verifyChecksum
+} from '../checksum.js';
 import {
   getJavaPlatformIdentity,
   normalizeArchitecture
@@ -87,40 +92,57 @@ export abstract class JavaBase {
   protected async downloadAndVerify(
     javaRelease: JavaDownloadRelease
   ): Promise<string> {
-    const archivePath = await tc.downloadTool(javaRelease.url);
     const checksum = javaRelease.checksum;
-    if (!checksum || !checksum.value?.trim()) {
-      core.debug(
-        `No authoritative checksum is available for ${this.distribution} version ${javaRelease.version}; skipping checksum verification.`
-      );
-      return archivePath;
-    }
+    let retryAvailable = true;
 
-    try {
-      await verifyChecksum(archivePath, checksum, {
-        distribution: this.distribution,
-        version: javaRelease.version
-      });
-      core.debug(
-        `Verified ${checksum.algorithm} checksum for ${this.distribution} version ${javaRelease.version}.`
-      );
-      return archivePath;
-    } catch (error) {
-      let cleanupError: unknown;
-      let cleanupFailed = false;
-      try {
-        await fs.promises.rm(archivePath, {force: true});
-      } catch (caughtCleanupError) {
-        cleanupError = caughtCleanupError;
-        cleanupFailed = true;
-      }
-      if (cleanupFailed) {
-        throw new Error(
-          `${(error as Error).message} Failed to remove the downloaded archive after verification failure: ${(cleanupError as Error).message}`,
-          {cause: error}
+    while (true) {
+      const archivePath = await tc.downloadTool(javaRelease.url);
+      if (!checksum || !checksum.value?.trim()) {
+        core.debug(
+          `No authoritative checksum is available for ${this.distribution} version ${javaRelease.version}; skipping checksum verification.`
         );
+        return archivePath;
       }
-      throw error;
+      try {
+        await verifyChecksum(archivePath, checksum, {
+          distribution: this.distribution,
+          version: javaRelease.version
+        });
+        core.debug(
+          `Verified ${checksum.algorithm} checksum for ${this.distribution} version ${javaRelease.version}.`
+        );
+        return archivePath;
+      } catch (error) {
+        const archiveStats =
+          error instanceof ChecksumMismatchError
+            ? await fs.promises.stat(archivePath).catch(() => undefined)
+            : undefined;
+        let cleanupFailure: {error: unknown} | undefined;
+        try {
+          await fs.promises.rm(archivePath, {force: true});
+        } catch (cleanupError) {
+          cleanupFailure = {error: cleanupError};
+        }
+        if (cleanupFailure) {
+          throw new Error(
+            `${(error as Error).message} Failed to remove the downloaded archive after verification failure: ${(cleanupFailure.error as Error).message}`,
+            {cause: error}
+          );
+        }
+        if (!(error instanceof ChecksumMismatchError)) {
+          throw error;
+        }
+
+        const sizeDetail = archiveStats
+          ? ` Downloaded ${archiveStats.size} bytes.`
+          : '';
+        if (!retryAvailable) {
+          throw new Error(`${error.message}${sizeDetail}`, {cause: error});
+        }
+        core.info(`${error.message}${sizeDetail} Retrying the download once.`);
+        retryAvailable = false;
+        await delay(500);
+      }
     }
   }
 
